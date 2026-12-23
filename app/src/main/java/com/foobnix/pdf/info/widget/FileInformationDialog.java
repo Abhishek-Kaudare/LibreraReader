@@ -134,6 +134,21 @@ public class FileInformationDialog {
         }
     }
 
+    static CharSequence formatBookOverview(String bookOverview) {
+        if (TxtUtils.isEmpty(bookOverview)) {
+            return "";
+        }
+        if (bookOverview.indexOf('<') >= 0 && bookOverview.indexOf('>') >= 0) {
+            CharSequence formatted = Html.fromHtml(bookOverview, Html.FROM_HTML_MODE_LEGACY);
+            int end = formatted.length();
+            while (end > 0 && Character.isWhitespace(formatted.charAt(end - 1))) {
+                end--;
+            }
+            return end < formatted.length() ? formatted.subSequence(0, end) : formatted;
+        }
+        return bookOverview;
+    }
+
     /**
      * A row is shown only if it has something to say. The row goes with the value, so no name
      * is left standing over an empty column.
@@ -320,7 +335,7 @@ public class FileInformationDialog {
 
         final TextView infoView = (TextView) dialog.findViewById(R.id.metaInfo);
         String bookOverview = FileMetaCore.getBookOverview(file.getPath());
-        infoView.setText(TxtUtils.nullToEmpty(bookOverview));
+        infoView.setText(formatBookOverview(bookOverview));
 
         // The annotation is read in full, at the end of the sheet, rather than cut to a few
         // lines behind a More: it is what the book is about.

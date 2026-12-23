@@ -40,6 +40,7 @@ import com.foobnix.ui2.FileMetaCore;
 
 import org.ebookdroid.BookType;
 import org.ebookdroid.common.settings.books.SharedBooks;
+import org.jsoup.Jsoup;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -691,6 +692,9 @@ public class SearchAllBooksWorker extends MessageWorker {
             for (FileMeta meta : itemsMeta) {
                 if (TxtUtils.isEmpty(meta.getAnnotation())) {
                     String bookOverview = FileMetaCore.getBookOverview(meta.getPath());
+                    if (TxtUtils.isNotEmpty(bookOverview) && bookOverview.indexOf('<') >= 0) {
+                        bookOverview = Jsoup.parse(bookOverview).text();
+                    }
                     meta.setAnnotation(bookOverview);
                 }
             }

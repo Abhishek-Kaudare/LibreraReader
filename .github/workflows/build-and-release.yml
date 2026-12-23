@@ -1,0 +1,138 @@
+name: Build and Release Fork APK
+
+on:
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - '**.md'
+      - '.github/ISSUE_TEMPLATE/**'
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'tools platform-tools ndk;27.2.12479018'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Detect MuPDF version
+        id: mupdf
+        run: |
+          SCRIPT=$(ls Builder/link_to_mupdf_*.sh | sort -V | tail -n 1)
+          VERSION=$(basename "$SCRIPT" | sed 's/link_to_mupdf_//; s/\.sh//')
+          echo "script=$SCRIPT" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Detected MuPDF version: $VERSION ($SCRIPT)"
+
+      - name: Cache MuPDF native libraries
+        id: cache-mupdf
+        uses: actions/cache@v4
+        with:
+          path: |
+            Builder/mupdf-${{ steps.mupdf.outputs.version }}
+            app/src/main/jniLibs
+            app/src/noMupdf/jniLibs
+          key: mupdf-${{ runner.os }}-${{ steps.mupdf.outputs.version }}-${{ hashFiles('Builder/link_to_mupdf_*.sh', 'Builder/jni/**') }}
+
+      - name: Configure Gradle properties and signing
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p "$HOME/.gradle"
+          echo "librera_ndk_dir=$ANDROID_HOME/ndk/27.2.12479018" >> "$HOME/.gradle/gradle.properties"
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+            {
+              echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.keystore"
+              echo "RELEASE_STORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "RELEASE_KEY_ALIAS=$KEY_ALIAS"
+              echo "RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$HOME/.gradle/gradle.properties"
+            echo "build_type=Release" >> "$GITHUB_OUTPUT"
+            echo "apk_variant=release" >> "$GITHUB_OUTPUT"
+            echo "Signed release build configured."
+          else
+            {
+              echo "RELEASE_STORE_FILE=$RUNNER_TEMP/unused.keystore"
+              echo "RELEASE_STORE_PASSWORD=unused"
+              echo "RELEASE_KEY_ALIAS=unused"
+              echo "RELEASE_KEY_PASSWORD=unused"
+            } >> "$HOME/.gradle/gradle.properties"
+            echo "build_type=Debug" >> "$GITHUB_OUTPUT"
+            echo "apk_variant=debug" >> "$GITHUB_OUTPUT"
+            echo "No signing secrets found; building fdroidDebug APK."
+          fi
+
+      - name: Build bundled fonts
+        run: |
+          cd Builder
+          chmod +x fonts.sh
+          ./fonts.sh
+
+      - name: Build MuPDF native libraries
+        if: steps.cache-mupdf.outputs.cache-hit != 'true'
+        run: |
+          cd Builder
+          chmod +x "link_to_mupdf_${{ steps.mupdf.outputs.version }}.sh"
+          "./link_to_mupdf_${{ steps.mupdf.outputs.version }}.sh"
+
+      - name: Run unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testFdroidDebugUnitTest --tests com.foobnix.ext.CalirbeExtractorTest
+
+      - name: Build APK
+        run: |
+          ./gradlew --no-daemon "assembleFdroid${{ steps.signing.outputs.build_type }}" "-Pmupdf=${{ steps.mupdf.outputs.version }}"
+
+      - name: Prepare release metadata and APKs
+        id: release
+        run: |
+          BASE_VER=$(sed -n 's/^ *FDroidVersionNumber = "\(.*\)"/\1/p' app/build.gradle | tr -d '\r')
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          TAG="fork-v${BASE_VER}-${SHORT_SHA}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$BASE_VER" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+
+          mkdir -p release-apks
+          find app/build/outputs/apk/fdroid/${{ steps.signing.outputs.apk_variant }} -name "*.apk" -exec cp {} release-apks/ \;
+          ls -lh release-apks/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          name: "LibreraReader Fork v${{ steps.release.outputs.version }} (${{ steps.release.outputs.short_sha }})"
+          body: |
+            Automated fork build based on LibreraReader `v${{ steps.release.outputs.version }}` (`${{ steps.release.outputs.short_sha }}`).
+            Includes custom fork changes (Calibre HTML comment formatting in File info).
+            Build type: `fdroid${{ steps.signing.outputs.build_type }}` (MuPDF `${{ steps.mupdf.outputs.version }}`).
+          files: release-apks/*.apk
+          generate_release_notes: true

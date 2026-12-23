@@ -6,6 +6,7 @@ import com.foobnix.android.utils.TxtUtils;
 import com.foobnix.pdf.info.ExtUtils;
 
 import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
 import org.jsoup.safety.Safelist;
 import org.librera.JSONArray;
 import org.librera.JSONException;
@@ -33,6 +34,20 @@ public class CalirbeExtractor {
 
     }
 
+    private static final Safelist OVERVIEW_SAFELIST = Safelist.basic()
+            .addTags("div", "h1", "h2", "h3", "h4", "h5", "h6", "s", "del", "big", "hr")
+            .addTags("font").addAttributes("font", "color");
+
+    private static final Document.OutputSettings OVERVIEW_OUTPUT_SETTINGS =
+            new Document.OutputSettings().prettyPrint(false);
+
+    static String sanitizeOverview(String rawHtml) {
+        if (rawHtml == null) {
+            return "";
+        }
+        return Jsoup.clean(rawHtml, "", OVERVIEW_SAFELIST, OVERVIEW_OUTPUT_SETTINGS);
+    }
+
     public static String getBookOverview(String path) {
         try {
 
@@ -41,18 +56,20 @@ public class CalirbeExtractor {
                 return null;
             }
 
-            XmlPullParser xpp = XmlParser.buildPullParser();
-            xpp.setInput(new FileInputStream(metadata), "UTF-8");
+            try (FileInputStream inputStream = new FileInputStream(metadata)) {
+                XmlPullParser xpp = XmlParser.buildPullParser();
+                xpp.setInput(inputStream, "UTF-8");
 
-            int eventType = xpp.getEventType();
+                int eventType = xpp.getEventType();
 
-            while (eventType != XmlPullParser.END_DOCUMENT) {
-                if (eventType == XmlPullParser.START_TAG) {
-                    if ("dc:description".equals(xpp.getName()) || "dcns:description".equals(xpp.getName())) {
-                        return Jsoup.clean(xpp.nextText(), Safelist.simpleText());
+                while (eventType != XmlPullParser.END_DOCUMENT) {
+                    if (eventType == XmlPullParser.START_TAG) {
+                        if ("dc:description".equals(xpp.getName()) || "dcns:description".equals(xpp.getName())) {
+                            return sanitizeOverview(xpp.nextText());
+                        }
                     }
+                    eventType = xpp.next();
                 }
-                eventType = xpp.next();
             }
         } catch (Exception e) {
             LOG.e(e);
